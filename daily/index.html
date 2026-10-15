@@ -279,6 +279,33 @@
         line-height: 1.4;
     }
 
+    .hline {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        flex-shrink: 0;
+        margin: 4px 0 2px;
+        padding: 2px 0 2px 14px;
+        border-left: 2px solid var(--accent, var(--accent-default));
+        text-decoration: none;
+        color: var(--txt);
+    }
+    .hline-t {
+        font-family: var(--serif);
+        font-size: 18px;
+        font-weight: 500;
+        line-height: 1.3;
+        letter-spacing: -.005em;
+        text-wrap: balance;
+    }
+    .hline-s {
+        font-family: var(--mono);
+        font-size: 10px;
+        letter-spacing: .06em;
+        text-transform: uppercase;
+        color: var(--txt3);
+    }
+    .hline:hover .hline-t { text-decoration: underline; text-decoration-color: var(--line2); text-underline-offset: 3px; }
     .meta {
         display: flex;
         flex-wrap: wrap;
@@ -520,6 +547,10 @@
                 <span id="theme-text"></span>
             </div>
             <div class="signal" id="signal"></div>
+            <a class="hline" id="hline" href="#" target="_blank" rel="noopener" style="display:none;">
+                <span class="hline-t" id="hline-t"></span>
+                <span class="hline-s" id="hline-s"></span>
+            </a>
             <div class="loading-line" id="loading-line">Loading signals…</div>
             <div class="meta" id="meta" style="display:none;">
                 <a id="source" href="#" target="_blank" rel="noopener"></a>
@@ -844,9 +875,10 @@
                 }
             }
             const um = content.match(/https?:\/\/\S+/);
-            const articleUrl = um ? um[0] : rawUrl;
-            const body = content.replace(/https?:\/\/\S+/g, '').trim();
-            const text = (body || summary || '').replace(/\s+/g, ' ').trim();
+            const articleUrl = (r[12] || '').trim() || (um ? um[0] : rawUrl);
+            const sp = hlSplit(content, (r[11] || '').trim(), (r[12] || '').trim(), (r[13] || '').trim());
+            const headline = sp.headline;
+            const text = (sp.note || headline || summary || '').replace(/\s+/g, ' ').trim();
             let domain = '';
             try {
                 domain = new URL(articleUrl || rawUrl).hostname.replace('www.', '');
@@ -856,6 +888,8 @@
                 articleUrl: articleUrl || rawUrl,
                 date,
                 text,
+                headline: sp.note ? headline : '',
+                source: sp.source,
                 theme,
                 domain
             };
@@ -868,6 +902,85 @@
                 SPAN_MAX = SPAN_MIN + 864e5;
         }
         return ALL_ROWS.length > 0;
+    }
+
+    // ── Headlines ───────────────────────────────────────────────
+    // A signal's text is "your note [Article title] https://…". These helpers split
+    // that into the note and a clean headline. Headline order of preference:
+    // col L (Article title) → the [bracketed] title → words from the article's URL.
+    // Titles that are only a site name or domain ("nytimes.com", "The Atlantic")
+    // are rejected, so a real headline wins whenever one exists.
+    const HL_SITE_NAMES = new Set(('justamoment accessdenied attentionrequired subscribetoread pagenotfound 404notfound notfound ' +
+        'signin login home homepage bluesky blueskysocial substack medium youtube x twitter linkedin facebook instagram threads reddit ' +
+        'error untitled redirecting securitycheck pleasewait forbidden captcha areyouarobot newsletter archive archiveph ' +
+        'thenewyorktimes newyorktimes nytimes washingtonpost thewashingtonpost theguardian guardian theatlantic atlantic wired bloomberg ' +
+        'reuters wsj thewallstreetjournal wallstreetjournal theverge verge techcrunch arstechnica axios politico apnews apnewsbreakingnews ' +
+        'bbc bbcnews cnn nbcnews npr financialtimes ft fortune forbes businessinsider insider vox 404media theinformation latimes ' +
+        'losangelestimes sfchronicle sanfranciscochronicle semafor platformer thenewyorker newyorker theeconomist economist ' +
+        'technologyreview mittechnologyreview nature science sciencemag scientificamerican newscientist quartz qz fastcompany ' +
+        'gizmodo engadget theregister restofworld propublica slate salon thedailybeast motherjones thehill vice wapo bsky'
+        ).split(' '));
+    const hlSquash = s => String(s || '').toLowerCase().replace(/^www\./, '').replace(/[^a-z0-9]/g, '');
+    function hlHost(u) {
+        try { return new URL(u).hostname.replace(/^www\./, '').toLowerCase(); } catch (_) { return ''; }
+    }
+    function hlWeak(t, host) {
+        t = String(t || '').trim();
+        if (t.length < 4) return true;
+        if (/^https?:\/\//i.test(t) || /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(t)) return true; // bare domain / URL
+        const sq = hlSquash(t);
+        if (HL_SITE_NAMES.has(sq)) return true;
+        if (host) {
+            const hs = hlSquash(host), base = hlSquash(host.split('.').slice(-2, -1)[0] || '');
+            if (sq === hs || (base && (sq === base || sq === 'the' + base))) return true;
+        }
+        return false;
+    }
+    function hlClean(t, host) {
+        t = String(t || '').replace(/\s+/g, ' ').trim();
+        // Drop a trailing " | Site name" / " – Site" when that part is just the site.
+        const m = t.match(/^(.{12,}?)\s+[|–—\-·:]\s+([^|–—·]{2,40})$/);
+        if (m && hlWeak(m[2], host)) t = m[1].trim();
+        return t;
+    }
+    function hlFromSlug(u) {
+        try {
+            const segs = new URL(u).pathname.split('/').filter(Boolean);
+            for (let i = segs.length - 1; i >= 0; i--) {
+                let s = decodeURIComponent(segs[i]).replace(/\.(html?|php|aspx?)$/i, '');
+                s = s.replace(/[-_](?:[a-z0-9]{0,2}\d[a-z0-9]{4,}|\d{3,})$/i, ''); // trailing ids
+                const words = s.split(/[-_]+/).filter(w => w && !/^\d{5,}$/.test(w));
+                if (words.length >= 4 && /[a-z]/i.test(s)) {
+                    const out = words.map(w => /^(ai|us|uk|eu|un|ceo|llm|llms|gpt|nasa|fda|epa|ftc|sec|cdc|who)$/i.test(w) ? w.toUpperCase() : w).join(' ');
+                    return out.charAt(0).toUpperCase() + out.slice(1);
+                }
+            }
+        } catch (_) {}
+        return '';
+    }
+    // Returns { note, headline, source } for one row.
+    function hlSplit(content, titleCol, articleUrl, sourceCol) {
+        content = String(content || '');
+        const um = content.match(/https?:\/\/\S+/);
+        const aurl = articleUrl || (um ? um[0] : '');
+        const host = hlHost(aurl);
+        let note = content.replace(/https?:\/\/\S+/g, ' ');
+        let bracket = '';
+        const bm = note.match(/\[([^\[\]]{2,400})\]\s*$/);
+        if (bm) { bracket = bm[1].trim(); note = note.slice(0, bm.index); }
+        if (titleCol) note = note.split('[' + titleCol + ']').join(' ');
+        note = note.replace(/\s+/g, ' ').trim();
+        let headline = '';
+        for (const c of [titleCol, bracket]) {
+            const t = hlClean(c, host);
+            if (!hlWeak(t, host)) { headline = t; break; }
+        }
+        if (!headline && aurl && !/bsky\.app/.test(aurl)) headline = hlFromSlug(aurl);
+        let source = String(sourceCol || '').trim();
+        if (!source) source = host;
+        // If the note is identical to the headline, don't show it twice.
+        if (headline && hlSquash(note) === hlSquash(headline)) note = '';
+        return { note, headline, source: source || host };
     }
 
     /* ── decks ───────────────────────────────── */
@@ -1025,13 +1138,22 @@
         }
         sig.scrollTop = 0;
 
+        const hl = document.getElementById('hline');
+        if (!row.empty && row.headline) {
+            document.getElementById('hline-t').textContent = row.headline;
+            document.getElementById('hline-s').textContent = row.source || row.domain || '';
+            hl.href = row.articleUrl || '#';
+            hl.style.display = '';
+        } else
+            hl.style.display = 'none';
+
         const meta = document.getElementById('meta');
         if (row.empty) {
             meta.style.display = 'none';
         }
         else {
             const src = document.getElementById('source');
-            src.textContent = row.domain || 'source';
+            src.textContent = row.headline ? 'read article ↗' : (row.source || row.domain || 'source');
             src.href = row.articleUrl || '#';
             document.getElementById('date').textContent = row.date ?
             row.date.toLocaleDateString('en-US', {

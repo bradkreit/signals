@@ -378,6 +378,9 @@
         border-left-width: 4px;
     }
 
+    .shl { font-size: 14px; font-weight: 700; line-height: 1.35; color: var(--txt); margin-bottom: 4px; letter-spacing: -.005em; }
+    .shl-s { font-family: var(--mono); font-size: 10px; font-weight: 400; color: var(--txt3); text-transform: lowercase; margin-left: 8px; white-space: nowrap; }
+    .shl + .stxt { color: var(--txt2); }
     .stxt {
         font-size: 12px;
         color: var(--txt);
@@ -1466,6 +1469,8 @@
         flex: 1;
     }
 
+    .t-signal-hl { font-size: 12.5px; line-height: 1.4; color: var(--txt2); margin: 5px 0 0 90px; padding-left: 10px; border-left: 2px solid var(--bor); }
+    .t-signal-hl span { font-size: 10px; color: var(--txt3); }
     .t-signal-meta {
         margin-left: 90px;
         margin-top: 6px;
@@ -2779,6 +2784,94 @@
         console.log('Thoughts synced:', sheetThoughts.length, 'from sheet,', localOnly.length, 'local');
     }
 
+    // ── Headlines ───────────────────────────────────────────────
+    // A signal's text is "your note [Article title] https://…". These helpers split
+    // that into the note and a clean headline. Headline order of preference:
+    // col L (Article title) → the [bracketed] title → words from the article's URL.
+    // Titles that are only a site name or domain ("nytimes.com", "The Atlantic")
+    // are rejected, so a real headline wins whenever one exists.
+    const HL_SITE_NAMES = new Set(('justamoment accessdenied attentionrequired subscribetoread pagenotfound 404notfound notfound ' +
+        'signin login home homepage bluesky blueskysocial substack medium youtube x twitter linkedin facebook instagram threads reddit ' +
+        'error untitled redirecting securitycheck pleasewait forbidden captcha areyouarobot newsletter archive archiveph ' +
+        'thenewyorktimes newyorktimes nytimes washingtonpost thewashingtonpost theguardian guardian theatlantic atlantic wired bloomberg ' +
+        'reuters wsj thewallstreetjournal wallstreetjournal theverge verge techcrunch arstechnica axios politico apnews apnewsbreakingnews ' +
+        'bbc bbcnews cnn nbcnews npr financialtimes ft fortune forbes businessinsider insider vox 404media theinformation latimes ' +
+        'losangelestimes sfchronicle sanfranciscochronicle semafor platformer thenewyorker newyorker theeconomist economist ' +
+        'technologyreview mittechnologyreview nature science sciencemag scientificamerican newscientist quartz qz fastcompany ' +
+        'gizmodo engadget theregister restofworld propublica slate salon thedailybeast motherjones thehill vice wapo bsky'
+        ).split(' '));
+    const hlSquash = s => String(s || '').toLowerCase().replace(/^www\./, '').replace(/[^a-z0-9]/g, '');
+    function hlHost(u) {
+        try { return new URL(u).hostname.replace(/^www\./, '').toLowerCase(); } catch (_) { return ''; }
+    }
+    function hlWeak(t, host) {
+        t = String(t || '').trim();
+        if (t.length < 4) return true;
+        if (/^https?:\/\//i.test(t) || /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(t)) return true; // bare domain / URL
+        const sq = hlSquash(t);
+        if (HL_SITE_NAMES.has(sq)) return true;
+        if (host) {
+            const hs = hlSquash(host), base = hlSquash(host.split('.').slice(-2, -1)[0] || '');
+            if (sq === hs || (base && (sq === base || sq === 'the' + base))) return true;
+        }
+        return false;
+    }
+    function hlClean(t, host) {
+        t = String(t || '').replace(/\s+/g, ' ').trim();
+        // Drop a trailing " | Site name" / " – Site" when that part is just the site.
+        const m = t.match(/^(.{12,}?)\s+[|–—\-·:]\s+([^|–—·]{2,40})$/);
+        if (m && hlWeak(m[2], host)) t = m[1].trim();
+        return t;
+    }
+    function hlFromSlug(u) {
+        try {
+            const segs = new URL(u).pathname.split('/').filter(Boolean);
+            for (let i = segs.length - 1; i >= 0; i--) {
+                let s = decodeURIComponent(segs[i]).replace(/\.(html?|php|aspx?)$/i, '');
+                s = s.replace(/[-_](?:[a-z0-9]{0,2}\d[a-z0-9]{4,}|\d{3,})$/i, ''); // trailing ids
+                const words = s.split(/[-_]+/).filter(w => w && !/^\d{5,}$/.test(w));
+                if (words.length >= 4 && /[a-z]/i.test(s)) {
+                    const out = words.map(w => /^(ai|us|uk|eu|un|ceo|llm|llms|gpt|nasa|fda|epa|ftc|sec|cdc|who)$/i.test(w) ? w.toUpperCase() : w).join(' ');
+                    return out.charAt(0).toUpperCase() + out.slice(1);
+                }
+            }
+        } catch (_) {}
+        return '';
+    }
+    // Returns { note, headline, source } for one row.
+    function hlSplit(content, titleCol, articleUrl, sourceCol) {
+        content = String(content || '');
+        const um = content.match(/https?:\/\/\S+/);
+        const aurl = articleUrl || (um ? um[0] : '');
+        const host = hlHost(aurl);
+        let note = content.replace(/https?:\/\/\S+/g, ' ');
+        let bracket = '';
+        const bm = note.match(/\[([^\[\]]{2,400})\]\s*$/);
+        if (bm) { bracket = bm[1].trim(); note = note.slice(0, bm.index); }
+        if (titleCol) note = note.split('[' + titleCol + ']').join(' ');
+        note = note.replace(/\s+/g, ' ').trim();
+        let headline = '';
+        for (const c of [titleCol, bracket]) {
+            const t = hlClean(c, host);
+            if (!hlWeak(t, host)) { headline = t; break; }
+        }
+        if (!headline && aurl && !/bsky\.app/.test(aurl)) headline = hlFromSlug(aurl);
+        let source = String(sourceCol || '').trim();
+        if (!source) source = host;
+        // If the note is identical to the headline, don't show it twice.
+        if (headline && hlSquash(note) === hlSquash(headline)) note = '';
+        return { note, headline, source: source || host };
+    }
+    // Short display text for compact lists: the note, or the headline if there's no note.
+    function sigNote(r) {
+        return (r.note || r.headline || String(r.content || '').replace(/https?:\/\/\S+/g, '').trim());
+    }
+    // Headline line used in signal lists and the detail card.
+    function hlLine(r) {
+        if (!r.headline) return '';
+        return `<div class="shl">${eh(r.headline)}${r.source ? `<span class="shl-s">${eh(r.source)}</span>` : ''}</div>`;
+    }
+
     async function loadAll() {
         document.getElementById('loading').style.display = 'block';
         document.getElementById('dash').style.display = 'none';
@@ -2852,6 +2945,7 @@
                     title,
                     articleUrl,
                     source,
+                    ...hlSplit(content, title, articleUrl, source),
                     coreTags,
                     idx: ROWS.length
                 });
@@ -3247,16 +3341,16 @@
                 bg: '#eee',
                 fg: '#555'
             };
-            const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+            const txt = r.note || '';
             const um = r.content.match(/https?:\/\/\S+/),
-                aurl = um ? um[0] : null;
+                aurl = r.articleUrl || (um ? um[0] : null);
             const linkUrl = aurl || r.url || null;
             const tagChips = r.tagList.slice(0, 5).map(t => {
                 const safe = t.replace(/'/g, "\\'");
                 return `<span class="smeta-tag" style="background:${td.bg};color:${td.fg};" onclick="event.stopPropagation();filterByTag('${safe}')">${eh(t)}</span>`;
             }).join('');
             return `<div class="sitem" style="border-color:${td.c};" onclick="openSingle(${i})">
-      <div class="stxt">${eh(txt.slice(0, 300))}${txt.length > 300 ? '…' : ''}</div>
+      ${hlLine(r)}${txt ? `<div class="stxt">${eh(txt.slice(0, 300))}${txt.length > 300 ? '…' : ''}</div>` : ''}
       <div class="smeta">
         <span>${
             r.date.toLocaleDateString('en-US', {month: 'short',day: 'numeric'})}</span>
@@ -3419,14 +3513,13 @@
             bg: '#eee',
             fg: '#555'
         };
-        let txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+        let txt = r.note || '';
         const um = r.content.match(/https?:\/\/\S+/),
             aurl = r.articleUrl || (um ? um[0] : null);
-        if (r.title) txt = txt.replace('[' + r.title + ']', '').trim();
         const safeImg = /^https:\/\//.test(r.image || '') ? r.image : '';
-        const articleBlock = r.title ? `<a class="dart" href="${eh(aurl || r.url)}" target="_blank" rel="noopener">
+        const articleBlock = r.headline ? `<a class="dart" href="${eh(aurl || r.url)}" target="_blank" rel="noopener">
         ${safeImg ? `<img src="${eh(safeImg)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
-        <span class="dart-t">${eh(r.title)}<span class="dart-s">${eh(r.source || '')}</span></span></a>` : '';
+        <span class="dart-t">${eh(r.headline)}<span class="dart-s">${eh(r.source || '')}</span></span></a>` : '';
         const coreHtml = (r.coreTags || []).map(t => {
             const safe = t.replace(/'/g, "\\'");
             return `<span class="dtag dtag-core" onclick="filterByCore('${safe}')">${eh(t)}</span>`;
@@ -3466,7 +3559,7 @@
             if (related.length) {
                 relatedHtml = `<div class="drelated">
         <div class="drelated-title">Related signals (${related.length})</div>
-        ${related.map(rel => {const rtd = TM[rel.theme] || {bg: '#eee',fg: '#555'};const rtxt = rel.content.replace(/https?:\/\/\S+/g, '').trim();const ridx = ROWS.indexOf(rel);return `<div class="drelated-item" onclick="openSingleRaw(ROWS[${ridx}])">
+        ${related.map(rel => {const rtd = TM[rel.theme] || {bg: '#eee',fg: '#555'};const rtxt = sigNote(rel);const ridx = ROWS.indexOf(rel);return `<div class="drelated-item" onclick="openSingleRaw(ROWS[${ridx}])">
             <div class="drelated-txt">${eh(rtxt.slice(0, 180))}${rtxt.length > 180 ? '…' : ''}</div>
             <div class="drelated-meta">
               <span>${
@@ -3617,14 +3710,13 @@
             bg: '#eee',
             fg: '#555'
         };
-        let txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+        let txt = r.note || '';
         const um = r.content.match(/https?:\/\/\S+/),
             aurl = r.articleUrl || (um ? um[0] : null);
-        if (r.title) txt = txt.replace('[' + r.title + ']', '').trim();
         const safeImg = /^https:\/\//.test(r.image || '') ? r.image : '';
-        const articleBlock = r.title ? `<a class="dart" href="${eh(aurl || r.url)}" target="_blank" rel="noopener">
+        const articleBlock = r.headline ? `<a class="dart" href="${eh(aurl || r.url)}" target="_blank" rel="noopener">
         ${safeImg ? `<img src="${eh(safeImg)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
-        <span class="dart-t">${eh(r.title)}<span class="dart-s">${eh(r.source || '')}</span></span></a>` : '';
+        <span class="dart-t">${eh(r.headline)}<span class="dart-s">${eh(r.source || '')}</span></span></a>` : '';
         const coreHtml = (r.coreTags || []).map(t => {
             const safe = t.replace(/'/g, "\\'");
             return `<span class="dtag dtag-core" onclick="filterByCore('${safe}')">${eh(t)}</span>`;
@@ -3637,7 +3729,7 @@
       onclick="event.stopPropagation();filterByTag('${safe}')">${eh(t)}</span>`;
         }).join('');
         return `<div class="dsig" style="cursor:pointer;" onclick="openSingleRaw(ROWS[${idx}])">
-    <p class="dtxt">${eh(txt.slice(0, 280))}${txt.length > 280 ? '…' : ''}</p>
+    ${txt ? `<p class="dtxt">${eh(txt.slice(0, 280))}${txt.length > 280 ? '…' : ''}</p>` : ''}
     <div class="dmeta" style="margin-top:6px;">
       <span class="dtheme" style="background:${
         td.bg};color:${td.fg};">${r.theme}</span>
@@ -4316,7 +4408,7 @@
                 bg: '#eee',
                 fg: '#555'
             };
-            const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+            const txt = sigNote(r);
             const el = document.createElement('div');
             el.className = 'cl-pool-item';
             el.dataset.idx = r.idx;
@@ -4394,7 +4486,7 @@
                 bg: '#eee',
                 fg: '#555'
             };
-            const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+            const txt = sigNote(r);
             return `<div class="cl-card" data-idx="${idx}" data-clid="${cl.id}"
       style="margin:0 8px 6px;padding:7px 9px;background:var(--sur);border:1px solid var(--bor);
       border-left:3px solid ${
@@ -4803,7 +4895,7 @@
                     const r = ROWS[data.idx];
                     if (!r)
                         return;
-                    const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+                    const txt = sigNote(r);
                     const cl = {
                         id: 'cl_' + Date.now(),
                         name: txt.slice(0, 30) + (txt.length > 30 ? '…' : ''),
@@ -5364,7 +5456,7 @@
                 return;
             if (fw.items.some(i => i.type === 'signal' && i.ref === data.idx))
                 return;
-            const label = r.content.replace(/https?:\/\/\S+/g, '').trim().slice(0, 120);
+            const label = sigNote(r).slice(0, 120);
             item = {
                 id: 'sci_' + Date.now(),
                 shapeType: 'signal',
@@ -5420,7 +5512,7 @@
                 bg: '#eee',
                 fg: '#555'
             };
-            const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+            const txt = sigNote(r);
             const el = document.createElement('div');
             el.style.cssText = 'padding:5px 8px;background:var(--sur2);border:1px solid var(--bor);border-left:3px solid ' + td.c + ';border-radius:0;cursor:grab;';
             el.innerHTML = `<div style="font-size:10px;line-height:1.4;color:var(--txt);">${eh(txt.slice(0, 90))}${txt.length > 90 ? '…' : ''}</div>`;
@@ -5901,13 +5993,13 @@
                     bg: '#eee',
                     fg: '#555'
                 };
-                const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+                const txt = r.note || '';
                 const um = r.content.match(/https?:\/\/\S+/),
-                    aurl = um ? um[0] : null;
+                    aurl = r.articleUrl || (um ? um[0] : null);
                 const linkUrl = aurl || r.url || null;
                 const idx2 = ROWS.indexOf(r);
                 return `<div class="sitem" style="border-color:${td.c};cursor:pointer;" onclick="openSingleRaw(ROWS[${idx2}])">
-        <div class="stxt">${hi(txt.slice(0, 300))}${txt.length > 300 ? '&hellip;' : ''}</div>
+        ${r.headline ? `<div class="shl">${hi(r.headline)}${r.source ? `<span class="shl-s">${eh(r.source)}</span>` : ''}</div>` : ''}${txt ? `<div class="stxt">${hi(txt.slice(0, 300))}${txt.length > 300 ? '&hellip;' : ''}</div>` : ''}
         <div class="smeta">
           <span>${
                 r.date.toLocaleDateString('en-US', {month: 'short',day: 'numeric',year: 'numeric'})}</span>
@@ -6082,7 +6174,7 @@
             const r = ROWS[sr.idx];
             if (!r)
                 return '';
-            const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+            const txt = sigNote(r);
             const pct = Math.round(sr.score * 100);
             return `<div class="iss-scan-result" onclick="openSingleRaw(ROWS[${sr.idx}])">
           <div class="iss-scan-score">
@@ -6299,7 +6391,7 @@
                     return;
                 if (iss.attached.some(a => a.type === 'signal' && a.ref === idx))
                     return;
-                const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+                const txt = sigNote(r);
                 attachment = {
                     id: 'ia_' + Date.now(),
                     type: 'signal',
@@ -6454,7 +6546,7 @@
             const r = ROWS[sr.idx];
             if (!r)
                 return '';
-            const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+            const txt = sigNote(r);
             const td = TM[r.theme] || {
                 c: '#888',
                 bg: '#eee',
@@ -6525,9 +6617,9 @@
             const r = ROWS[sr.idx];
             if (!r)
                 return '';
-            const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+            const txt = sigNote(r);
             const summary = r.aiSummary ? ` Summary: ${r.aiSummary.slice(0, 150)}` : '';
-            return `[${i}] ${txt.slice(0, 200)}${summary}`;
+            return `[${i}] ${r.headline ? 'Article: ' + r.headline + '. ' : ''}${(r.note || '').slice(0, 200)}${summary}`;
         }).filter(Boolean).join('\n\n');
 
         const prompt = `You are a strategic foresight analyst.
@@ -6641,7 +6733,7 @@ ${
                 const r = ROWS[sr.idx];
                 if (!r)
                     return '';
-                const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+                const txt = sigNote(r);
                 const td = TM[r.theme] || {
                     c: '#888',
                     bg: '#eee',
@@ -6764,7 +6856,7 @@ ${
                     bg: '#eee',
                     fg: '#555'
                 };
-                const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+                const txt = sigNote(r);
                 const el = document.createElement('div');
                 el.style.cssText = `padding:7px 9px;background:var(--sur2);border:1px solid var(--bor);
         border-left:3px solid ${td.c};border-radius:0;cursor:grab;font-size:11px;
@@ -6902,7 +6994,7 @@ ${
         const r = ROWS[sigIdx];
         if (!r)
             return;
-        const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+        const txt = sigNote(r);
         iss.attached.push({
             id: 'ia_' + Date.now(),
             type: 'signal',
@@ -10158,7 +10250,7 @@ ${
                 bg: '#eee',
                 fg: '#555'
             };
-            const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+            const txt = sigNote(r);
             const el = document.createElement('div');
             el.style.cssText = `display:flex;align-items:flex-start;gap:8px;padding:6px 8px;background:var(--sur2);
       border:1px solid var(--bor);border-left:3px solid ${td.c};border-radius:0;cursor:pointer;transition:background .12s;`;
@@ -10247,7 +10339,7 @@ ${
                 bg: '#eee',
                 fg: '#555'
             };
-            const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+            const txt = sigNote(r);
             return `<div style="display:flex;align-items:flex-start;gap:8px;padding:7px 0;border-bottom:1px solid var(--bor);">
       <span style="font-family:var(--mono);font-size:9px;background:${td.bg};color:${td.fg};padding:1px 6px;border-radius:0;flex-shrink:0;margin-top:2px;">${r.theme.split(' ')[0]}</span>
       <span style="font-size:11px;color:var(--txt);line-height:1.4;flex:1;cursor:pointer;" onclick="openSingleRaw(ROWS[${idx}])">${eh(txt.slice(0, 160))}${txt.length > 160 ? '…' : ''}</span>
@@ -10609,7 +10701,7 @@ ${
 
         const recent = ROWS.slice(0, 4);
         recentListEl.innerHTML = recent.map((r, i) => {
-            return `<div class="t-signal-row" onclick="openD(ROWS[${ROWS.indexOf(r)}].theme,'Signal',[ROWS[${ROWS.indexOf(r)}]])"><div class="t-signal-line"><span class="t-signal-theme">${eh(r.theme || '')}</span><span class="t-signal-text">${eh(r.content.slice(0, 140))}${r.content.length > 140 ? '…' : ''}</span></div><div class="t-signal-meta">${todayRelativeDate(r.date)}${r.tagList && r.tagList[0] ? ' · ' + eh(r.tagList[0]) : ''}</div></div>`;
+            return `<div class="t-signal-row" onclick="openD(ROWS[${ROWS.indexOf(r)}].theme,'Signal',[ROWS[${ROWS.indexOf(r)}]])"><div class="t-signal-line"><span class="t-signal-theme">${eh(r.theme || '')}</span><span class="t-signal-text">${eh(sigNote(r).slice(0, 140))}${sigNote(r).length > 140 ? '…' : ''}</span></div>${r.note && r.headline ? `<div class="t-signal-hl">${eh(r.headline)}${r.source ? ' <span>· ' + eh(r.source) + '</span>' : ''}</div>` : ''}<div class="t-signal-meta">${todayRelativeDate(r.date)}${r.tagList && r.tagList[0] ? ' · ' + eh(r.tagList[0]) : ''}</div></div>`;
         }).join('') || '<div style="font-size:12px;color:var(--txt3);padding:10px 0;">No signals yet.</div>';
 
         const recentRows = ROWS.filter(r => {
@@ -10886,7 +10978,7 @@ ${
                 bg: '#eee',
                 fg: '#555'
             };
-            const txt = r.content.replace(/https?:\/\/\S+/g, '').trim();
+            const txt = sigNote(r);
             return `<div style="padding:7px 0;border-bottom:1px solid var(--bor);cursor:pointer;" onclick="openSingleRaw(ROWS[${idx}])">
         <div style="font-size:11px;color:var(--txt);line-height:1.4;margin-bottom:4px;">${eh(txt.slice(0, 120))}${txt.length > 120 ? '…' : ''}</div>
         <div style="display:flex;gap:5px;flex-wrap:wrap;">
