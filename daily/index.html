@@ -657,7 +657,9 @@
         IDX = 0,
         MODE = 'today',
         DEEPER_THEME = '',
-        JUMP_DATE = null;
+        JUMP_DATE = null,
+        SET_NO = 1;          // which set of five you're on today
+    const SEEN_TODAY = new Set(); // signals already dealt today, so extra sets don't repeat
     let SPAN_MIN = 0,
         SPAN_MAX = 1,
         BUSY = false,
@@ -999,7 +1001,23 @@
         return picked;
     }
 
-    /* One card per prior year: the signal logged on this exact date. */
+    /* Another random five: skips anything already dealt today, and prefers
+       signals you haven't rated yet. */
+    function getFreshDeck() {
+        DECK.forEach(r => SEEN_TODAY.add(keyFor(r)));
+        let pool = ALL_ROWS.filter(r => !SEEN_TODAY.has(keyFor(r)));
+        const unrated = pool.filter(r => !RATINGS[keyFor(r)]);
+        if (unrated.length >= CURATED_COUNT) pool = unrated;
+        if (!pool.length) { SEEN_TODAY.clear(); pool = [...ALL_ROWS]; }
+        const picked = [];
+        pool = [...pool];
+        while (picked.length < CURATED_COUNT && pool.length)
+            picked.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
+        return picked;
+    }
+
+    /* Every signal logged on this date in each prior year (oldest first within a day).
+       Years with nothing logged get one "nothing logged" card. */
     function getThenDeck() {
         const now = new Date(),
             m = now.getMonth(),
@@ -1011,13 +1029,14 @@
             if (yr < new Date(SPAN_MIN).getFullYear() - 0)
                 break;
             const hits = ALL_ROWS.filter(r => r.date.getFullYear() === yr && r.date.getMonth() === m && r.date.getDate() === d);
-            if (hits.length)
-                out.push(Object.assign({}, hits[0], {
-                    yearsAgo: back,
-                    siblings: hits.length
-                }));
-            else
-                out.push({
+            hits.sort((a, b) => a.date - b.date);
+            hits.forEach((h, i) => out.push(Object.assign({}, h, {
+                yearsAgo: back,
+                siblings: hits.length,
+                sibIdx: i + 1
+            })));
+            if (hits.length) continue;
+            out.push({
                     empty: true,
                     yearsAgo: back,
                     date: new Date(yr, m, d),
@@ -1106,7 +1125,8 @@
 
         const agoEl = document.getElementById('ago');
         if (row.yearsAgo) {
-            agoEl.textContent = row.yearsAgo === 1 ? 'One year ago today' : row.yearsAgo + ' years ago today';
+            agoEl.textContent = (row.yearsAgo === 1 ? 'One year ago today' : row.yearsAgo + ' years ago today') +
+                (row.siblings > 1 ? ' · ' + row.sibIdx + ' of ' + row.siblings : '');
             agoEl.style.display = '';
         } else
             agoEl.style.display = 'none';
@@ -1189,12 +1209,14 @@
             cnt.textContent = (themeLabel(DEEPER_THEME) || 'Thread') + ' ' + pad(IDX + 1) + '/' + pad(DECK.length);
         else if (MODE === 'day')
             cnt.textContent = DAY_LABEL + ' · ' + pad(IDX + 1) + '/' + pad(DECK.length);
+        else if (MODE === 'today' && SET_NO > 1)
+            cnt.textContent = 'Set ' + SET_NO + ' · ' + pad(IDX + 1) + ' / ' + pad(DECK.length);
         else
             cnt.textContent = pad(IDX + 1) + ' / ' + pad(DECK.length);
 
         document.getElementById('btn-back').classList.toggle('off', IDX === 0);
         document.getElementById('btn-next').textContent =
-        IDX >= DECK.length - 1 ? (MODE === 'today' ? 'Start over' : 'Back to first') : 'Next';
+        IDX >= DECK.length - 1 ? (MODE === 'today' ? 'Five more →' : 'Back to first') : 'Next';
         document.getElementById('btn-deeper').textContent = MODE === 'deeper' ? '← today' : 'more like this';
         document.getElementById('btn-archive').textContent = MODE === 'archive' ? '← today' : 'archive';
 
@@ -1239,6 +1261,12 @@
         if (next < 0)
             return;
         swap(() => {
+            if (next >= DECK.length && MODE === 'today') {
+                DECK = getFreshDeck();
+                SET_NO++;
+                IDX = 0;
+                return;
+            }
             IDX = next >= DECK.length ? 0 : next;
         });
     }
@@ -1249,6 +1277,7 @@
         swap(() => {
             MODE = 'today';
             DECK = getCuratedDeck();
+            SET_NO = 1;
             IDX = 0;
             DEEPER_THEME = '';
             JUMP_DATE = null;
