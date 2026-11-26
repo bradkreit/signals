@@ -402,6 +402,7 @@
 
     .connect {
         display: flex;
+        flex-wrap: wrap;
         gap: 6px;
         margin-top: 8px;
     }
@@ -568,11 +569,12 @@
                 <button data-v="accelerating" onclick="rate('accelerating')">Accel&shy;erating</button>
                 <button data-v="shifting" onclick="rate('shifting')">Shifting<br>impacts</button>
             </div>
-            <div class="rate-status" id="rate-status" onclick="if(!RATINGS_URL)connectSheet()"></div>
+            <div class="rate-status" id="rate-status" onclick="connectSheet()"></div>
             <div class="connect" id="connect" hidden>
-                <input id="cx-url" type="url" placeholder="Apps Script /exec URL" autocomplete="off" autocapitalize="none" spellcheck="false">
-                <input id="cx-token" type="text" placeholder="token" autocomplete="off" autocapitalize="none" spellcheck="false">
+                <input id="cx-token" type="password" placeholder="password" autocomplete="current-password" autocapitalize="none" spellcheck="false"
+                    onkeydown="if(event.key==='Enter')saveEndpoint()">
                 <button onclick="saveEndpoint()">Connect</button>
+                <button id="cx-link" onclick="copySetupLink()" hidden>Copy setup link</button>
             </div>
         </div>
 
@@ -598,15 +600,29 @@
        Access: Anyone. See README notes.
        ═══════════════════════════════════════════════════════════ */
     const SHEET_ID = '1hMRxFT9kAaGQ7rGU9G8R5cpfrMM8I8nyrxLiJ1KFoBg';
-    // The Apps Script URL and token are NOT stored in this public file.
-    // They come from this browser's saved settings: the dashboard's Settings
-    // (bradkreit.com/signals), the Thoughts page, or the "connect" prompt here.
+    // The Apps Script address isn't secret — every save also needs the password
+    // (the script's token), which is never stored in this file. The password is
+    // entered once per device, or arrives via a setup link (…/daily/#key=…).
+    const DEFAULT_URL = 'https://script.google.com/macros/s/AKfycbwIgm0R58AwDzbWorgRngi-fciNqcpoUNBvLJWvv4PiBVAvph9Ub6rIwa5Gplfs8Gg/exec';
     let RATINGS_URL = '', RATINGS_TOKEN = '';
+    function storeEndpoint(t) {
+        try { localStorage.setItem('daily-signal-endpoint', JSON.stringify({ url: DEFAULT_URL, token: t })); } catch (e) {}
+        RATINGS_URL = DEFAULT_URL; RATINGS_TOKEN = t;
+    }
+    // Setup link: …/daily/#key=PASSWORD saves the password on this device, then
+    // removes it from the address bar. (The part after # never leaves the browser.)
+    function readSetupLink() {
+        const m = location.hash.match(/[#&]key=([^&]+)/);
+        if (!m) return false;
+        storeEndpoint(decodeURIComponent(m[1]));
+        try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+        return true;
+    }
     function loadEndpoint() {
         const tryKey = (k, u, t) => {
             try {
                 const c = JSON.parse(localStorage.getItem(k) || '{}');
-                if (c[u] && c[t]) { RATINGS_URL = c[u]; RATINGS_TOKEN = c[t]; return true; }
+                if (c[t]) { RATINGS_URL = DEFAULT_URL; RATINGS_TOKEN = c[t]; return true; }
             } catch (e) {}
             return false;
         };
@@ -618,18 +634,26 @@
         const box = document.getElementById('connect');
         box.hidden = !box.hidden;
         if (!box.hidden) {
-            document.getElementById('cx-url').value = RATINGS_URL;
-            document.getElementById('cx-token').value = RATINGS_TOKEN;
+            const inp = document.getElementById('cx-token');
+            inp.value = RATINGS_TOKEN;
+            document.getElementById('cx-link').hidden = !RATINGS_TOKEN;
+            if (!RATINGS_TOKEN) inp.focus();
         }
     }
     function saveEndpoint() {
-        const u = document.getElementById('cx-url').value.trim(), t = document.getElementById('cx-token').value.trim();
-        if (!/^https:\/\/script\.google\.com\//.test(u) || !t) { setStatus('paste the /exec url and token'); return; }
-        try { localStorage.setItem('daily-signal-endpoint', JSON.stringify({ url: u, token: t })); } catch (e) {}
-        RATINGS_URL = u; RATINGS_TOKEN = t;
+        const t = document.getElementById('cx-token').value.trim();
+        if (!t) { setStatus('enter your password'); return; }
+        storeEndpoint(t);
         document.getElementById('connect').hidden = true;
-        setStatus('connected · sending queued ratings');
+        setStatus('connected · ratings save to your sheet');
         flushQueue();
+    }
+    function copySetupLink() {
+        if (!RATINGS_TOKEN) return;
+        const link = location.origin + location.pathname + '#key=' + encodeURIComponent(RATINGS_TOKEN);
+        const done = () => { document.getElementById('connect').hidden = true; setStatus('setup link copied · open it once on another device'); };
+        if (navigator.clipboard) navigator.clipboard.writeText(link).then(done, () => prompt('Setup link:', link));
+        else prompt('Setup link:', link);
     }
     const CURATED_COUNT = 5;
     const THEN_YEARS_BACK = 8; // how many prior years "Then" walks
@@ -762,7 +786,7 @@
         saveStore();
         paintRating(row);
         if (!RATINGS_URL) {
-            setStatus('saved on device · tap to connect sheet');
+            setStatus('saved on device · tap here and enter your password to sync');
             return;
         }
         setStatus(cleared ? 'clearing…' : 'saving…');
@@ -1479,7 +1503,7 @@
 
     async function init() {
         loadStore();
-        loadEndpoint();
+        readSetupLink() || loadEndpoint();
         try {
             const ok = await loadData();
             if (!ok)
